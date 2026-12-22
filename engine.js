@@ -1,8 +1,28 @@
-export const base = { oil:0, inner:0, chalk:0, fog:0, drops:0, streak:0, lint:0, soap:null, cloth:0, frame:0, scratch:0, side:0, tilt:0 };
+export const base = { oil:0, inner:0, chalk:0, fog:0, drops:0, streak:0, lint:0, soap:null, cloth:0, frame:0, scratch:0, side:0, tilt:0, gunk:0, gstep:0 };
 export const TOOLS = ['swipe','circle','shirt','fold','water','wait','soap','flip','frame','tilt'];
 export const toolsFor = n => TOOLS.slice(0, [4,5,6,9,10][n-1]);
 
-export function step(state, tool) {
+// AI-invented substance: it comes off only when the recipe tools are used in order on the outer side
+export const RECIPE_TOOLS = ['swipe','water','soap','wait','shirt'];
+const BREAKS = [...RECIPE_TOOLS, 'circle'];
+export function step(state, tool, sub) {
+  const s = apply(state, tool);
+  const blocked = ['swipe','circle','shirt'].includes(tool) && state.soap === state.side;
+  if (!sub || !s.gunk || s.side !== 0 || blocked || !BREAKS.includes(tool)) return s;
+  s.gstep = tool === sub.recipe[s.gstep] ? s.gstep + 1 : tool === sub.recipe[0] ? 1 : 0;
+  if (s.gstep >= sub.recipe.length) { s.gunk = 0; s.gstep = 0; }
+  return s;
+}
+
+// moves the AI may make against the player
+export const COUNTERS = { smear:['oil',2], fog:['fog',1], drip:['drops',1], dirtycloth:['cloth',1], lint:['lint',1] };
+export function counter(state, name) {
+  if (!Object.hasOwn(COUNTERS, name)) return null;
+  const [key, max] = COUNTERS[name];
+  return state[key] >= max ? null : { ...state, [key]: state[key] + 1 };
+}
+
+function apply(state, tool) {
   const s = { ...state };
   if (['swipe','circle','shirt'].includes(tool)) {
     if (s.soap === s.side) return s;
@@ -35,9 +55,9 @@ export function step(state, tool) {
 }
 
 export const wins = s => !s.dead && !s.frame && s.soap === null && (!s.scratch || s.tilt === 1) &&
-  !(s.oil || s.inner || s.chalk || s.fog || s.drops || s.streak || s.lint);
+  !(s.gunk || s.oil || s.inner || s.chalk || s.fog || s.drops || s.streak || s.lint);
 
-export function solve(start, tools) {
+export function solve(start, tools, sub) {
   const seen = new Set([JSON.stringify(start)]);
   let queue = [[start, []]];
   while (queue.length) {
@@ -45,7 +65,7 @@ export function solve(start, tools) {
     for (const [s, path] of queue) {
       if (wins(s)) return path;
       for (const t of tools) {
-        const n = step(s, t), k = JSON.stringify(n);
+        const n = step(s, t, sub), k = JSON.stringify(n);
         if (!n.dead && !seen.has(k)) { seen.add(k); next.push([n, [...path, t]]); }
       }
     }
@@ -55,14 +75,14 @@ export function solve(start, tools) {
 }
 
 const NAIVE = [['circle'], ['swipe'], ['shirt'], ['water','swipe'], ['soap','water','swipe']];
-export function check(start, tools) {
-  const path = solve(start, tools);
+export function check(start, tools, sub) {
+  const path = solve(start, tools, sub);
   if (!path) return { ok:false, why:'unsolvable' };
   if (path.length < 3 || path.length > 10) return { ok:false, why:`shortest solution is ${path.length} moves, need 3-10` };
   for (const p of NAIVE.filter(p => p.every(t => tools.includes(t)))) {
     let s = start;
     for (let i = 0; i < 12; i++) {
-      s = step(s, p[i % p.length]);
+      s = step(s, p[i % p.length], sub);
       if (wins(s)) return { ok:false, why:`spamming ${p.join('+')} wins` };
     }
   }
