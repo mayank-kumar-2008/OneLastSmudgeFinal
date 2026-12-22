@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One Last Smudge</title>
+<link href="https://fonts.googleapis.com/css2?family=Gochi+Hand&family=Patrick+Hand&display=swap" rel="stylesheet">
+<style>
+body{margin:0;min-height:100vh;color:#2b2118;font:19px/1.35 'Patrick Hand',cursive;text-align:center}
+#bg{position:fixed;inset:0;width:100%;height:100%;z-index:-1}
+main{max-width:760px;margin:auto;padding:10px}
+h1{font:clamp(2.4rem,10vw,4rem)/1 'Gochi Hand',cursive;margin:.1em;color:#fff7e3;text-shadow:3px 4px 0 #2b2118;rotate:-2deg}
+.card{background:#fff4dc;border:3px solid #2b2118;border-radius:18px 5px 20px 7px/7px 20px 5px 18px;box-shadow:5px 6px 0 #0006;padding:4px 12px;margin:10px 0}
+#lens{position:relative;aspect-ratio:9/4;touch-action:none;cursor:grab;filter:drop-shadow(0 10px 8px #0008)}
+#lens canvas{position:absolute;inset:0;width:100%;height:100%}
+#bar{height:10px;border:2px solid #2b2118;border-radius:9px;background:#fff4dc;overflow:hidden}#fill{height:100%;background:#e4572e}
+button,input{font:inherit;color:inherit;background:#fff4dc;border:3px solid #2b2118;border-radius:14px 4px 16px 5px/5px 16px 4px 14px;box-shadow:3px 4px 0 #2b2118;margin:5px;padding:6px 14px;cursor:pointer}
+button:active{translate:3px 4px;box-shadow:none}
+button:focus-visible,input:focus-visible{outline:3px solid #fff}
+.main{background:#ffc43d}
+#narr{font-style:italic;min-height:2.7em}
+#log{font-size:15px;color:#fff;text-shadow:1px 1px 2px #000;white-space:pre-line}
+</style>
+<canvas id="bg"></canvas>
+<main>
+<h1>One Last Smudge</h1>
+<div id="dots" class="card" style="display:inline-block"></div>
+<div id="title">You clean your glasses. One smudge always survives.</div>
+<div id="lens"><canvas id="scene" width="720" height="320"></canvas><canvas id="dirt" width="720" height="320"></canvas></div>
+<div id="bar"><div id="fill"></div></div>
+<div class="card"><p id="msg" aria-live="polite">Drag across a lens to wipe. Loop to circle. Then put them on.</p><p id="narr">“Sit down, dear. Let me see those glasses.”</p></div>
+<div id="tools"></div>
+<div id="act"><button class="main" id="go">Start</button></div>
+<details class="card" id="how" open><summary>How the game works</summary><div style="text-align:left">
+<p><b>Goal:</b> clean the glasses, press Put on, type what you read, all before time runs out. Drag straight to swipe, drag a loop to circle.</p>
+<ul><li>Swipe lifts one layer of oil, then the cloth is full. A full cloth puts oil back, so Fold it.</li>
+<li>Chalk: never wipe it dry, it scratches. Rinse first. Rinse leaves drops, so swipe after.</li>
+<li>Fog: Wait. Wiping it makes a streak, and Rinse removes streaks.</li>
+<li>Inner mark: Flip, Soap, Rinse, then Swipe the drops. Soaped glass cannot be wiped.</li>
+<li>Dirty frame: Wash frame, or Put on adds oil. Scratch glint: Tilt. Shirt leaves lint.</li>
+<li>Hint shows your next move and costs 5 seconds. Put on too early costs 3 seconds.</li></ul>
+<details><summary>Spoilers: saved level solutions</summary>1: Swipe, Fold, Swipe. 2: Rinse, Swipe, Fold, Swipe. 3: Fold, Wait, Swipe. 4: Flip, Soap, Rinse, Swipe, Wash frame. 5: Swipe, Flip, Soap, Rinse, Swipe, Wash frame, Tilt. AI levels differ, so use Hint.</details></div></details>
+<div class="card" id="juke"><b>Endless jukebox:</b> your songs shape the lenses.<br>
+<input id="q" placeholder="Search a song or mood"><button id="find">Search</button><input id="file" type="file" accept="audio/*" multiple aria-label="Add your own songs">
+<div id="found"></div><p id="list"></p><button id="jam" class="main">Play playlist</button></div>
+<p id="log"></p>
+</main>
+<script type="module">
+import { make } from './gen.js';
+import { solve, base, step, wins, toolsFor, LEVELS } from './engine.js';
+const $ = id => document.getElementById(id);
+const S = $('scene').getContext('2d'), D = $('dirt').getContext('2d');
+const NAMES = { swipe:'Swipe', circle:'Circle', shirt:'Shirt', fold:'Fold cloth', water:'Rinse', wait:'Wait', soap:'Soap', flip:'Flip', frame:'Wash frame', tilt:'Tilt' };
+const BG = ['#e8a13a','#1f4d3a','#8a4b32','#2b3550','#31536b'];
+let n = 1, lv, s = { ...base, oil:1 }, time = 45, timer, moves = 0, fails = 0, read = false, lock = false, path = [], start0;
+const habits = { circles:0, shirt:0, wipedFog:0, dryChalk:0, fullCloth:0 };
+const rnd = i => (Math.sin(i * 91.7) * 43758.5) % 1;
+
+function ball(x, y, r, color) {
+  const g = D.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, color); g.addColorStop(1, 'transparent');
+  D.fillStyle = g; D.fillRect(x - r, y - r, 2*r, 2*r);
+}
+function line(pts, color, w) {
+  D.strokeStyle = color; D.lineWidth = w; D.lineCap = 'round'; D.beginPath();
+  pts.forEach(([x, y], i) => i ? D.lineTo(x, y) : D.moveTo(x, y)); D.stroke();
+}
+
+const LENS = [200, 520];
+const wide = innerWidth >= 900, ART = [1,2,3,4,5].map(k => { const i = new Image(); i.src = `assets/bg${k}.jpg`; i.onload = () => draw(); return i; });
+function shape(c, x) { c.beginPath(); wide ? c.roundRect(x - 109, 79, 218, 162, [48, 48, 72, 72]) : c.roundRect(x - 140, 45, 280, 230, [70, 70, 125, 125]); }
+const THEMES = [['#6ec6ff','#ffe29a'],['#123524','#6a994e'],['#2f3e56','#7d8ca3'],['#8fa9c9','#e8f1f8'],['#0b1030','#343b73']];
+const B = $('bg').getContext('2d');
+function weather(t) {
+  const w = $('bg').width = innerWidth, h = $('bg').height = innerHeight, k = n - 1;
+  const g = B.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, THEMES[k][0]); g.addColorStop(1, THEMES[k][1]); B.fillStyle = g; B.fillRect(0, 0, w, h);
+  const dot = (x, y, r, c) => { B.fillStyle = c; B.beginPath(); B.arc(x, y, r, 0, 7); B.fill(); };
+  if (k === 0) { B.save(); B.translate(w * .85, h * .12); B.rotate(t / 9000);
+    for (let i = 0; i < 12; i++) { B.rotate(Math.PI / 6); B.fillStyle = '#fff5'; B.fillRect(60, -8, 160, 16); }
+    dot(0, 0, 50, '#ffd23f'); B.restore(); }
+  if (k === 4) { dot(w * .82, h * .16, 55, '#f4f1d0'); dot(w * .82 + 22, h * .16 - 14, 48, THEMES[4][0]); }
+  if (k === 1) for (let i = 0; i < 16; i++) { const x = i * w / 15, y = h - 60 - (i % 4) * 45;
+    B.fillStyle = i % 2 ? '#0d2a1c' : '#1b4332'; B.beginPath(); B.moveTo(x, y - 190); B.lineTo(x + 75, h); B.lineTo(x - 75, h); B.fill(); }
+  for (let i = 1; i < 120; i++) {
+    const x = Math.abs(rnd(i)) * w, y = Math.abs(rnd(i + 7)) * h;
+    if (k === 2) { B.fillStyle = '#cfe3ff99'; B.fillRect(x, (y + t * .7) % h, 2, 18); }
+    if (k === 3) dot(x + Math.sin(t / 900 + i) * 20, (y + t * .05) % h, 2 + i % 3, '#fff');
+    if (k === 4) dot(x, y * .7, i % 9 ? 1 : 2, Math.sin(t / 500 + i) > 0 ? '#fff' : '#fff6');
+    if (k === 1 && i < 30) dot(x + Math.sin(t / 800 + i) * 25, y, 3, Math.sin(t / 300 + i) > 0 ? '#e9ff70' : '#e9ff7033');
+  }
+}
+const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+(function loop(t) { weather(calm ? 0 : t); requestAnimationFrame(loop); })(0);
+
+function draw() {
+  S.clearRect(0, 0, 720, 320);
+  LENS.forEach((x, side) => {
+    S.save(); shape(S, x); S.clip();
+    const g = S.createLinearGradient(0, 45, 0, 275); g.addColorStop(0, THEMES[n-1][0]); g.addColorStop(1, THEMES[n-1][1]);
+    S.fillStyle = g; S.fillRect(x - 150, 40, 300, 245);
+    if (ART[n-1].complete && ART[n-1].naturalWidth) S.drawImage(ART[n-1], side * ART[n-1].naturalWidth / 2, 0, ART[n-1].naturalWidth / 2, ART[n-1].naturalHeight, x - 140, 45, 280, 230);
+    S.fillStyle = '#fff4dc'; S.fillRect(x - 105, 120, 210, 80);
+    S.fillStyle = '#2b2118'; S.textAlign = 'center'; S.textBaseline = 'middle'; S.font = "bold 34px 'Patrick Hand', cursive";
+    S.fillText(side ? (read ? lv.answer : '• • •') : ['Bus','Board','Token','OTP','Message'][n-1], x, 162, 190);
+    S.restore();
+  });
+  $('scene').style.filter = read ? 'none' : `blur(${2 + 2*s.oil + 3*s.inner}px)`;
+  D.clearRect(0, 0, 720, 320);
+  LENS.forEach((c, side) => {
+    D.save(); shape(D, c); D.clip();
+    for (let i = 0; i < s.oil * 3; i++) ball(c - 60 + i*25, 130 + ((i + side) % 3)*40, 62, 'rgba(196,152,52,.55)');
+    if (s.inner && side) { ball(c + 45, 200, 45, 'rgba(110,84,50,.95)'); ball(c + 65, 215, 26, 'rgba(110,84,50,.9)'); }
+    for (let i = 1; i < 45; i++) {
+      const x = c - 130 + Math.abs(rnd(i + side*50)) * 260, y = 55 + Math.abs(rnd(i + 99)) * 210;
+      if (s.chalk) ball(x, y, 6, '#fff');
+      if (s.drops && i < 18) { ball(x, y, 13, 'rgba(30,100,150,.75)'); ball(x - 3, y - 3, 4, '#fff'); }
+      if (s.soap !== null && i < 28) ball(x, y, 18, 'rgba(255,255,255,.9)');
+      if (s.lint && i < 8) line([[x, y], [x + 20, y + 8]], '#333', 2);
+    }
+    if (s.streak) for (let i = 0; i < 4; i++) line([[c - 110, 110 + i*45], [c + 110, 75 + i*45]], 'rgba(255,255,255,.65)', 9);
+    if (s.fog) { D.fillStyle = 'rgba(236,242,242,.94)'; D.fillRect(c - 150, 40, 300, 245); }
+    if (s.scratch && side) line(s.tilt ? [[c - 115, 80], [c - 30, 65]] : [[c - 80, 185], [c + 90, 140]], '#fff', 4);
+    line([[c - 100, 95], [c - 55, 65]], 'rgba(255,255,255,.5)', 7);
+    D.restore();
+    if (wide && !s.frame) return;
+    shape(D, c); D.lineWidth = wide ? 7 : 17; D.strokeStyle = s.frame ? '#7a6232' : '#2b2118'; D.stroke();
+  });
+  if (!wide) {
+  line([[338, 105], [360, 88], [382, 105]], '#2b2118', 14);
+  line([[62, 105], [8, 70]], '#2b2118', 14); line([[658, 105], [712, 70]], '#2b2118', 14);
+  }
+  $('dots').textContent = (lv?.endless ? `Round ${lv.round}  ` : `Smudge ${n} of 5  `) + '●'.repeat(n) + '○'.repeat(5 - n);
+  $('fill').style.width = Math.max(0, Math.min(time, 45) / 45 * 100) + '%';
+}
+
+let said = 0, pending;
+async function narrate(event) {
+  const id = ++said;
+  $('narr').textContent = '…';
+  let line = '';
+  try {
+    const r = await fetch('/api/narrate', { method:'POST', headers:{ 'content-type':'application/json' }, body: JSON.stringify({ event, level:n, moment:lv?.moment, weather:['sunlight','forest','rainfall','snowfall','moonlight'][n-1], habits }), signal: AbortSignal.timeout(7000) });
+    line = (await r.json()).line;
+  } catch {}
+  if (id === said) $('narr').textContent = `“${line || 'Slow hands, dear. Look before you wipe.'}”`;
+}
+
+function button(label, fn, cls = '') {
+  const b = document.createElement('button');
+  b.textContent = label; b.onclick = fn; b.className = cls; return b;
+}
+const say = t => $('msg').textContent = t;
+
+function start(note) {
+  document.body.classList.add('playing'); last = Date.now();
+  clearInterval(timer); clearTimeout(pending);
+  s = { ...start0 }; read = lock = false; time = lv.time || 45; path = [];
+  $('title').textContent = `${lv.endless ? "" : `Level ${n}: `}${lv.moment}${lv.ai ? ' (AI-made)' : ''}`;
+  say(note || lv.hint);
+  $('tools').replaceChildren(...(lv.tools || toolsFor(n)).map(t => button(NAMES[t], () => use(t))));
+  $('act').replaceChildren(button('Put on', putOn, 'main'), button('Restart', () => start()), button('Hint (-5s)', hint));
+  timer = setInterval(() => { if (Date.now() - last > 5000) return home(); last = Date.now(); if (--time <= 0) fail('Time ran out.'); else draw(); }, 1000);
+  draw();
+  if (!note) narrate("level starts");
+}
+
+function fail(why) {
+  clearInterval(timer); lock = true; fails++; draw();
+  say(`${why} Your moves: ${path.map(t => NAMES[t]).join(', ') || 'none'}.`);
+  narrate(`player failed: ${why}`);
+  pending = setTimeout(() => {
+    if (lv.ai && fails >= 2) { use_saved(); start('Two tries down. Here is a gentler saved level.'); }
+    else start(why + ' Try another method.');
+  }, 2600);
+}
+
+function use(t) {
+  if (read || lock) return;
+  const before = s; s = step(s, t); moves++; path.push(t);
+  if (t === 'circle') habits.circles++;
+  if (t === 'shirt') habits.shirt++;
+  if (s.dead) { habits.dryChalk++; return fail('Dry wiping dragged grit across the lens and scratched it.'); }
+  let note = JSON.stringify(before) === JSON.stringify(s) ? 'Nothing changed.' : `${NAMES[t]} done.`;
+  if (before.fog && s.streak) { habits.wipedFog++; note = 'You wiped steam. It became a streak.'; }
+  if (s.oil > before.oil) { habits.fullCloth++; note = 'That cloth was full. It put oil back.'; }
+  if (t === 'flip') note = `Now facing the ${s.side ? 'inner' : 'outer'} side.`;
+  say(`${note} Cloth: ${s.cloth ? 'shiny and full' : 'clean'}.`);
+  draw();
+}
+
+let drag;
+const at = e => { const r = $('dirt').getBoundingClientRect(); return [(e.clientX - r.left) * 720 / r.width, (e.clientY - r.top) * 320 / r.height]; };
+$('lens').onpointerdown = e => { if (!lv || read || lock) return; drag = [at(e)]; $('lens').setPointerCapture(e.pointerId); };
+$('lens').onpointermove = e => { if (!drag) return; drag.push(at(e)); draw(); line(drag.slice(-12), 'rgba(90,170,210,.7)', 34); };
+$('lens').onpointerup = () => {
+  if (!drag) return;
+  const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const len = drag.reduce((t, p, i) => i ? t + d(p, drag[i-1]) : 0, 0), gap = d(drag[0], drag.at(-1));
+  drag = null;
+  if (len < 80) return draw();
+  use(gap < len * .4 ? 'circle' : 'swipe');
+};
+
+function putOn() {
+  if (read || lock) return;
+  if (!wins(s)) {
+    time -= 3;
+    if (s.frame) { s.oil = Math.min(2, s.oil + 1); say('Your dirty frame just left oil on the lens.'); }
+    else say(s.scratch && !s.tilt ? 'A glint sits right over the words.' : 'Something is still on the lens.');
+    return draw();
+  }
+  read = true; clearInterval(timer); draw();
+  say('Clear. Type what you can read.');
+  $('tools').replaceChildren();
+  const i = document.createElement('input'); i.setAttribute('aria-label', 'Your answer');
+  const ok = () => i.value.trim().toUpperCase() === lv.answer ? advance() : say('Look again and retype it.');
+  i.onkeydown = e => { if (e.key === 'Enter') ok(); };
+  $('act').replaceChildren(i, button('Check', ok, 'main'));
+  i.focus();
+}
+
+function use_saved() {
+  const code = String(100 + Math.floor(Math.random() * 900));
+  lv = { ...LEVELS[n-1], answer: n === 2 ? 'F=MA' : n === 5 ? 'COME DOWN' : code };
+  start0 = { ...base, ...lv.state };
+}
+
+async function load() {
+  const mine = ++session; window.songMode = false; audio.pause(); document.body.classList.add('playing');
+  fails = 0; lv = null; clearInterval(timer);
+  $('log').textContent = '';
+  if (n < 4) { use_saved(); return start(); }
+  $('act').replaceChildren(); $('tools').replaceChildren();
+  say('The AI optician is studying your habits and building a level…');
+  try {
+    const r = await fetch('/api/level', { method:'POST', headers:{ 'content-type':'application/json' }, body: JSON.stringify({ level:n, habits }), signal: AbortSignal.timeout(28000) });
+    if (!r.ok) throw 0;
+    const data = await r.json(); if (mine !== session) return; lv = data; start0 = { ...base, ...lv.state };
+    $('log').textContent = 'Solver check\n' + lv.log.join('\n');
+  } catch { if (mine !== session) return; use_saved(); $('log').textContent = 'AI unreachable. Saved level loaded.'; }
+  start();
+}
+
+function advance() {
+  if (lv.endless) return next();
+  if (n < 5) { n++; return load(); }
+  $('title').textContent = `All five read in ${moves} moves.`;
+  say(lv.report || `Optician's report: ${habits.circles} circles, ${habits.shirt} shirt wipes, ${habits.dryChalk} scratches.`);
+  narrate('game finished, give a final optician report on the habits');
+  $('act').replaceChildren(button('Play again', () => location.reload(), 'main'));
+}
+
+lv = null; draw(); $('go').onclick = load;
+let session = 0, last = Date.now();
+function hint() {
+  if (read || lock) return;
+  const path = solve(s, lv.tools || toolsFor(n));
+  time = Math.max(1, time - 5);
+  [...$('tools').children].find(b => path?.length && b.textContent === NAMES[path[0]])?.animate([{ background:'#ffc43d' }, { background:'#241a38' }], { duration:600, iterations:4 });
+  say(!path ? 'No way out from here. Press Restart.' : path.length ? `Next move: ${NAMES[path[0]]}.` : 'It is clean. Press Put on.');
+  draw();
+}
+function home() {
+  session++; said++; busy = false; clearInterval(timer); clearTimeout(pending);
+  audio.pause(); window.songMode = false; document.body.classList.remove('playing');
+  n = 1; moves = 0; fails = 0; round = 0; lv = null; read = lock = false; time = 45; s = { ...base, oil:1 };
+  for (const k in habits) habits[k] = 0;
+  $('tools').replaceChildren(); $('log').textContent = ''; $('found').textContent = '';
+  $('act').replaceChildren(button('Start', load, 'main'));
+  $('title').textContent = 'You clean your glasses. One smudge always survives.';
+  say('Drag across a lens to wipe. Loop to circle. Then put them on.');
+  $('narr').textContent = '“Sit down, dear. Let me see those glasses.”';
+  draw();
+}
+const homeBtn = button('Home', home); homeBtn.id = 'home'; document.body.append(homeBtn);
+document.addEventListener('click', e => { if (e.target.id === 'snd') audio.muted = e.target.textContent === 'Sound off'; });
+document.addEventListener('visibilitychange', () => { if (document.hidden && document.body.classList.contains('playing')) home(); });
+
+const list = [], audio = new Audio(); let round = 0;
+audio.loop = true;
+function add(t) { list.push(t); $('list').textContent = 'Playlist: ' + list.map(t => t.name).join(' | '); }
+$('file').onchange = e => [...e.target.files].forEach(f => add({ id:f.name + f.size, name:f.name, url:URL.createObjectURL(f) }));
+$('find').onclick = async () => {
+  $('found').textContent = 'Searching...';
+  try {
+    const r = await fetch('/api/songs?q=' + encodeURIComponent($('q').value));
+    const songs = await r.json();
+    if (!r.ok) throw 0;
+    $('found').replaceChildren(...songs.map(t => button('+ ' + t.name, () => add(t))));
+    if (!songs.length) $('found').textContent = 'No songs found. Try a mood like lofi.';
+  } catch { $('found').textContent = 'Search is unavailable. Add your own files instead.'; }
+};
+const made = new Map(); let busy = false;
+async function next() {
+  if (busy) return; busy = true; const mine = ++session; document.body.classList.add('playing');
+  clearInterval(timer); clearTimeout(pending); lock = true;
+  const t = list[round % list.length]; round++;
+  window.songMode = true;
+  if (audio.src !== t.url) audio.src = t.url;
+  audio.play().catch(() => {});
+  $('tools').replaceChildren(); $('act').replaceChildren();
+  say('The AI is reading your song title and building a lens...');
+  const key = t.id + '#' + round;
+  let level = made.get(key);
+  if (!level) {
+    try {
+      const r = await fetch('/api/track', { method:'POST', headers:{ 'content-type':'application/json' }, body: JSON.stringify({ track:{ id:t.id, name:t.name, speed:t.speed }, round }), signal: AbortSignal.timeout(10000) });
+      if (!r.ok) throw 0;
+      level = await r.json(); made.set(key, level);
+    } catch { level = { ...make(t, round), by:'AI unreachable, seeded level used' }; }
+  }
+  if (mine !== session) return;
+  lv = { ...level, time:{ verylow:75, low:70, high:50, veryhigh:45 }[t.speed] || 60 };
+  n = lv.theme; fails = 0; start0 = { ...lv.state }; busy = false;
+  start();
+  $('log').textContent = `Now playing: ${t.name} ${t.license || ''}\n${lv.by}`;
+}
+$('jam').onclick = () => { if (!list.length) return say('Add at least one song first.'); round = 0; next(); };
+</script>
+<script type="module" src="./fx.js"></script>
+<script type="module" src="./pixel.js"></script>
+<script type="module" src="./stage.js"></script>
+</html>
