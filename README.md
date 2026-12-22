@@ -8,9 +8,9 @@ A cozy, slightly infuriating puzzle game about the most ordinary problem there i
 
 | | |
 | --- | --- |
-| **Play now** | `(https://onelastsmudgefinal.vercel.app/)` |
-| **Code** | `(https://github.com/mayank-kumar-2008/OneLastSmudgeFinal) |
-| **Demo video** | `(https://youtu.be/RzAMhxaGKI8)` |
+| **Play now** | (https://onelastsmudgefinal.vercel.app/) |
+| **Code** | (https://github.com/mayank-kumar-2008/OneLastSmudgeFinal) |
+| **Demo video** | (https://youtu.be/RzAMhxaGKI8) |
 
 ## Inspiration
 
