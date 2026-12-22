@@ -36,6 +36,7 @@ button:focus-visible,input:focus-visible{outline:3px solid #fff}
 <li>Fog: Wait. Wiping it makes a streak, and Rinse removes streaks.</li>
 <li>Inner mark: Flip, Soap, Rinse, then Swipe the drops. Soaped glass cannot be wiped.</li>
 <li>Dirty frame: Wash frame, or Put on adds oil. Scratch glint: Tilt. Shirt leaves lint.</li>
+<li>AI levels bring a smudge nobody has seen. Read what it does after each move; a wrong wipe, rinse, soap or wait resets it. Put on too early and it may fight back.</li>
 <li>Hint shows your next move and costs 5 seconds. Put on too early costs 3 seconds.</li></ul>
 <details><summary>Spoilers: saved level solutions</summary>1: Swipe, Fold, Swipe. 2: Rinse, Swipe, Fold, Swipe. 3: Fold, Wait, Swipe. 4: Flip, Soap, Rinse, Swipe, Wash frame. 5: Swipe, Flip, Soap, Rinse, Swipe, Wash frame, Tilt. AI levels differ, so use Hint.</details></div></details>
 <div class="card" id="juke"><b>Endless jukebox:</b> your songs shape the lenses.<br>
@@ -45,11 +46,12 @@ button:focus-visible,input:focus-visible{outline:3px solid #fff}
 </main>
 <script type="module">
 import { make } from './gen.js';
-import { solve, base, step, wins, toolsFor, LEVELS } from './engine.js';
+import { solve, base, step, wins, counter, toolsFor, LEVELS } from './engine.js';
 const $ = id => document.getElementById(id);
 const S = $('scene').getContext('2d'), D = $('dirt').getContext('2d');
 const NAMES = { swipe:'Swipe', circle:'Circle', shirt:'Shirt', fold:'Fold cloth', water:'Rinse', wait:'Wait', soap:'Soap', flip:'Flip', frame:'Wash frame', tilt:'Tilt' };
 const BG = ['#e8a13a','#1f4d3a','#8a4b32','#2b3550','#31536b'];
+let history = [], attempt = 0, countered = false, guess = '';
 let n = 1, lv, s = { ...base, oil:1 }, time = 45, timer, moves = 0, fails = 0, read = false, lock = false, path = [], start0;
 const habits = { circles:0, shirt:0, wipedFog:0, dryChalk:0, fullCloth:0 };
 const rnd = i => (Math.sin(i * 91.7) * 43758.5) % 1;
@@ -103,7 +105,7 @@ function draw() {
     S.fillText(side ? (read ? lv.answer : '• • •') : ['Bus','Board','Token','OTP','Message'][n-1], x, 162, 190);
     S.restore();
   });
-  $('scene').style.filter = read ? 'none' : `blur(${2 + 2*s.oil + 3*s.inner}px)`;
+  $('scene').style.filter = read ? 'none' : `blur(${2 + 2*s.oil + 3*s.inner + 3*s.gunk}px)`;
   D.clearRect(0, 0, 720, 320);
   LENS.forEach((c, side) => {
     D.save(); shape(D, c); D.clip();
@@ -115,6 +117,10 @@ function draw() {
       if (s.drops && i < 18) { ball(x, y, 13, 'rgba(30,100,150,.75)'); ball(x - 3, y - 3, 4, '#fff'); }
       if (s.soap !== null && i < 28) ball(x, y, 18, 'rgba(255,255,255,.9)');
       if (s.lint && i < 8) line([[x, y], [x + 20, y + 8]], '#333', 2);
+    }
+    if (s.gunk && lv?.sub) {
+      const a = ['ee','99','66'][s.gstep] || '66';
+      for (let i = 0; i < 9; i++) ball(c - 75 + (i % 3)*72 + side*9, 118 + Math.floor(i / 3)*42, 46 - s.gstep*9, lv.sub.color + a);
     }
     if (s.streak) for (let i = 0; i < 4; i++) line([[c - 110, 110 + i*45], [c + 110, 75 + i*45]], 'rgba(255,255,255,.65)', 9);
     if (s.fog) { D.fillStyle = 'rgba(236,242,242,.94)'; D.fillRect(c - 150, 40, 300, 245); }
@@ -138,7 +144,7 @@ async function narrate(event) {
   $('narr').textContent = '…';
   let line = '';
   try {
-    const r = await fetch('/api/narrate', { method:'POST', headers:{ 'content-type':'application/json' }, body: JSON.stringify({ event, level:n, moment:lv?.moment, weather:['sunlight','forest','rainfall','snowfall','moonlight'][n-1], habits }), signal: AbortSignal.timeout(7000) });
+    const r = await fetch('/api/narrate', { method:'POST', headers:{ 'content-type':'application/json' }, body: JSON.stringify({ event, level:n, moment:lv?.moment, weather:['sunlight','forest','rainfall','snowfall','moonlight'][n-1], habits, moves:history.slice(event === 'report' ? -40 : -8) }), signal: AbortSignal.timeout(7000) });
     line = (await r.json()).line;
   } catch {}
   if (id === said) $('narr').textContent = `“${line || 'Slow hands, dear. Look before you wipe.'}”`;
@@ -154,6 +160,7 @@ function start(note) {
   document.body.classList.add('playing'); last = Date.now();
   clearInterval(timer); clearTimeout(pending);
   s = { ...start0 }; read = lock = false; time = lv.time || 45; path = [];
+  attempt++; countered = false; guess = '';
   $('title').textContent = `${lv.endless ? "" : `Level ${n}: `}${lv.moment}${lv.ai ? ' (AI-made)' : ''}`;
   say(note || lv.hint);
   $('tools').replaceChildren(...(lv.tools || toolsFor(n)).map(t => button(NAMES[t], () => use(t))));
@@ -175,7 +182,7 @@ function fail(why) {
 
 function use(t) {
   if (read || lock) return;
-  const before = s; s = step(s, t); moves++; path.push(t);
+  const before = s; s = step(s, t, lv.sub); moves++; path.push(t);
   if (t === 'circle') habits.circles++;
   if (t === 'shirt') habits.shirt++;
   if (s.dead) { habits.dryChalk++; return fail('Dry wiping dragged grit across the lens and scratched it.'); }
@@ -183,6 +190,13 @@ function use(t) {
   if (before.fog && s.streak) { habits.wipedFog++; note = 'You wiped steam. It became a streak.'; }
   if (s.oil > before.oil) { habits.fullCloth++; note = 'That cloth was full. It put oil back.'; }
   if (t === 'flip') note = `Now facing the ${s.side ? 'inner' : 'outer'} side.`;
+  if (before.gunk) {
+    if (!s.gunk) note = `The ${lv.sub.name} is gone.`;
+    else if (s.gstep && s.gstep !== before.gstep) note = lv.sub.seen[s.gstep - 1];
+    else if (s.gstep < before.gstep) note = lv.sub.wrong;
+  }
+  history.push(`L${n} ${t}: ${note}`);
+  if (guess) { if (t === guess) { said++; $('narr').textContent = `“Told you. ${NAMES[t]}, right on cue.”`; } guess = ''; }
   say(`${note} Cloth: ${s.cloth ? 'shiny and full' : 'clean'}.`);
   draw();
 }
@@ -206,6 +220,8 @@ function putOn() {
     time -= 3;
     if (s.frame) { s.oil = Math.min(2, s.oil + 1); say('Your dirty frame just left oil on the lens.'); }
     else say(s.scratch && !s.tilt ? 'A glint sits right over the words.' : 'Something is still on the lens.');
+    history.push(`L${n} put on too early`);
+    if (lv.ai && !countered) strike();
     return draw();
   }
   read = true; clearInterval(timer); draw();
@@ -216,6 +232,24 @@ function putOn() {
   i.onkeydown = e => { if (e.key === 'Enter') ok(); };
   $('act').replaceChildren(i, button('Check', ok, 'main'));
   i.focus();
+}
+
+// the smudge reads the player's moves and hits back once per attempt, only if the level stays winnable
+async function strike() {
+  countered = true;
+  const mine = attempt;
+  try {
+    const r = await fetch('/api/counter', { method:'POST', headers:{ 'content-type':'application/json' }, body: JSON.stringify({ moves:history.map(h => h.split(' ')[1]?.replace(':', '')) }), signal: AbortSignal.timeout(7000) });
+    const j = await r.json();
+    if (mine !== attempt || read || lock) return;
+    const hit = counter(s, j.counter), tools = lv.tools || toolsFor(n);
+    if (!hit || !solve(hit, tools, lv.sub)) return;
+    s = hit; time += 5; guess = j.predict; said++;
+    const did = { smear:'More oil landed on the lens.', fog:'Steam just rose over the lens.', drip:'A droplet just splashed on.', dirtycloth:'Your cloth just picked up grime.', lint:'Lint just drifted onto the lens.' }[j.counter];
+    say(`The smudge fights back! ${did} (+5s)`);
+    $('narr').textContent = `“${j.line || 'I saw that coming.'}”`;
+    draw();
+  } catch {}
 }
 
 function use_saved() {
@@ -244,8 +278,8 @@ function advance() {
   if (lv.endless) return next();
   if (n < 5) { n++; return load(); }
   $('title').textContent = `All five read in ${moves} moves.`;
-  say(lv.report || `Optician's report: ${habits.circles} circles, ${habits.shirt} shirt wipes, ${habits.dryChalk} scratches.`);
-  narrate('game finished, give a final optician report on the habits');
+  say(`Optician's report: ${habits.circles} circles, ${habits.shirt} shirt wipes, ${habits.dryChalk} scratches.`);
+  narrate('report').then(() => { if ($('act').textContent.includes('Play again')) say(`Optician's report: ${$('narr').textContent}`); });
   $('act').replaceChildren(button('Play again', () => location.reload(), 'main'));
 }
 
@@ -253,7 +287,7 @@ lv = null; draw(); $('go').onclick = load;
 let session = 0, last = Date.now();
 function hint() {
   if (read || lock) return;
-  const path = solve(s, lv.tools || toolsFor(n));
+  const path = solve(s, lv.tools || toolsFor(n), lv.sub);
   time = Math.max(1, time - 5);
   [...$('tools').children].find(b => path?.length && b.textContent === NAMES[path[0]])?.animate([{ background:'#ffc43d' }, { background:'#241a38' }], { duration:600, iterations:4 });
   say(!path ? 'No way out from here. Press Restart.' : path.length ? `Next move: ${NAMES[path[0]]}.` : 'It is clean. Press Put on.');
@@ -264,6 +298,7 @@ function home() {
   audio.pause(); window.songMode = false; document.body.classList.remove('playing');
   n = 1; moves = 0; fails = 0; round = 0; lv = null; read = lock = false; time = 45; s = { ...base, oil:1 };
   for (const k in habits) habits[k] = 0;
+  history = []; attempt++;
   $('tools').replaceChildren(); $('log').textContent = ''; $('found').textContent = '';
   $('act').replaceChildren(button('Start', load, 'main'));
   $('title').textContent = 'You clean your glasses. One smudge always survives.';
