@@ -22,10 +22,19 @@ function noise(freq, vol, loop) {
   s.connect(f).connect(g).connect(out); s.start(); if (!loop) s.stop(ac.currentTime + .15);
   return { f, g };
 }
+let peal, rolling;
+function thunder() {
+  if (!peal || rolling || level() !== 3) return;
+  const s = ac.createBufferSource(), g = ac.createGain();
+  s.buffer = peal; g.gain.value = 2;
+  s.connect(g).connect(out); s.start();
+  rolling = { s, g }; s.onended = () => rolling = null;
+}
 function music() {
   if (ac) return;
   ac = new AudioContext(); out = ac.createGain(); out.connect(ac.destination);
   air = noise(500, .03, true);
+  fetch('assets/thunder.mp3').then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b)).then(b => peal = b).catch(() => {});
   const chords = [[220,277,330],[196,247,294],[175,220,262],[196,247,330]];
   let beat = 0;
   setInterval(() => {
@@ -74,7 +83,8 @@ new MutationObserver(() => {
     x.fillStyle = '#ffffff88';
     if (k === 3) x.fillRect(sx, y, 1.5, 22); else { x.beginPath(); x.arc(sx, y, 2 + i % 3, 0, 7); x.fill(); }
   }
-  if (!calm && k === 3 && Math.random() < .002) { flash = .6; if (ac) setTimeout(() => tone(55, 1.8, .35, 'sawtooth'), 500); }
+  if (!calm && k === 3 && Math.random() < .002) { flash = .6; if (ac) setTimeout(thunder, 500); }
+  if (rolling && k !== 3) { rolling.g.gain.setTargetAtTime(0, ac.currentTime, .3); rolling.s.stop(ac.currentTime + 1); rolling = null; }
   if (flash > .02) { x.fillStyle = `rgba(255,255,255,${flash})`; x.fillRect(0, 0, c.width, c.height); flash *= .85; }
   bits = bits.filter(b => b.life-- > 0);
   for (const b of bits) { b.x += b.vx; b.y += b.vy; b.vy += .25; x.fillStyle = b.c; x.fillRect(b.x, b.y, 5, 5); }
